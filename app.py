@@ -765,11 +765,14 @@ def summarize_answer(question: str, sql: str, result: pd.DataFrame, groq_key: st
     if result.empty:
         return "No se encontraron resultados para la pregunta con los filtros actuales."
 
-    preview = result.head(12).to_markdown(index=False)
+    preview = result.head(12).to_string(index=False)
     if not groq_key:
+        first_row = result.iloc[0].to_dict()
+        readable_values = ", ".join(f"{key}: {value}" for key, value in first_row.items())
         return (
-            "La consulta se ejecuto correctamente. Revisa la tabla de resultados para interpretar "
-            "los porcentajes ponderados por factor de expansion."
+            "La consulta se ejecuto correctamente con datos reales. "
+            f"El primer resultado reporta {readable_values}. "
+            "Los porcentajes mostrados son ponderados con el factor de expansion de la ENA 2025."
         )
 
     from groq import Groq
@@ -789,13 +792,91 @@ SQL ejecutado:
 Resultado:
 {preview}
 """
-    client = Groq(api_key=groq_key)
-    completion = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
+    try:
+        client = Groq(api_key=groq_key)
+        completion = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        return completion.choices[0].message.content.strip()
+    except Exception:
+        first_row = result.iloc[0].to_dict()
+        readable_values = ", ".join(f"{key}: {value}" for key, value in first_row.items())
+        return (
+            "La consulta se ejecuto correctamente, pero la respuesta conversacional de Groq no estuvo disponible. "
+            f"El primer resultado reporta {readable_values}. "
+            "Los porcentajes se calcularon con factor de expansion."
+        )
+
+
+def automatic_dashboard_answer(
+    question: str,
+    kpis: dict[str, str],
+    region_df: pd.DataFrame,
+    gap_df: pd.DataFrame,
+    map_df: pd.DataFrame,
+) -> str:
+    normalized_question = question.lower()
+
+    if "region" in normalized_question or "territorio" in normalized_question:
+        if region_df.empty:
+            return "No hay datos regionales disponibles con los filtros actuales."
+        ordered = region_df.sort_values("solicito_credito_pct", ascending=True)
+        lowest = ordered.iloc[0]
+        highest = ordered.iloc[-1]
+        return (
+            f"La region con menor acceso al credito agropecuario es {lowest['region_txt']}, "
+            f"con {lowest['solicito_credito_pct']:.2f}% de solicitud de credito. "
+            f"En contraste, {highest['region_txt']} alcanza {highest['solicito_credito_pct']:.2f}%. "
+            "Esto refuerza el hallazgo central del proyecto: la brecha financiera tiene un fuerte patron territorial."
+        )
+
+    if "mujer" in normalized_question or "hombre" in normalized_question or "genero" in normalized_question:
+        sex_df = gap_df[gap_df["grupo"].isin(["Hombre", "Mujer"])]
+        if len(sex_df) < 2:
+            return "No hay suficientes datos por genero con los filtros actuales."
+        man = sex_df[sex_df["grupo"] == "Hombre"].iloc[0]
+        woman = sex_df[sex_df["grupo"] == "Mujer"].iloc[0]
+        gap = man["solicito_credito_pct"] - woman["solicito_credito_pct"]
+        return (
+            f"Los hombres registran {man['solicito_credito_pct']:.2f}% de solicitud de credito, "
+            f"mientras que las mujeres registran {woman['solicito_credito_pct']:.2f}%. "
+            f"La diferencia es de {gap:.2f} puntos porcentuales a favor de los hombres. "
+            "Esta brecha es importante porque el modelo del estudio indica que persiste aun controlando por territorio."
+        )
+
+    if "indigena" in normalized_question or "indígena" in normalized_question or "etnic" in normalized_question:
+        ethnic_df = gap_df[gap_df["grupo"].isin(["Indigena", "No indigena"])]
+        if len(ethnic_df) < 2:
+            return "No hay suficientes datos por condicion indigena con los filtros actuales."
+        indigenous = ethnic_df[ethnic_df["grupo"] == "Indigena"].iloc[0]
+        non_indigenous = ethnic_df[ethnic_df["grupo"] == "No indigena"].iloc[0]
+        gap = non_indigenous["solicito_credito_pct"] - indigenous["solicito_credito_pct"]
+        return (
+            f"Los productores indigenas registran {indigenous['solicito_credito_pct']:.2f}% de solicitud de credito, "
+            f"frente a {non_indigenous['solicito_credito_pct']:.2f}% en productores no indigenas. "
+            f"La brecha descriptiva es de {gap:.2f} puntos porcentuales. "
+            "La interpretacion del proyecto es que parte importante de esta diferencia se explica por la concentracion territorial en la Sierra."
+        )
+
+    if "provincia" in normalized_question or "mayor brecha" in normalized_question or "menor acceso" in normalized_question:
+        if map_df.empty:
+            return "No hay datos provinciales disponibles con los filtros actuales."
+        lowest = map_df.sort_values("solicito_credito_pct", ascending=True).iloc[0]
+        return (
+            f"La provincia con menor solicitud de credito en la vista actual es {lowest['departamento']} - {lowest['provincia']}, "
+            f"con {lowest['solicito_credito_pct']:.2f}%. "
+            f"Su clasificacion es {lowest['nivel_brecha']}. "
+            "Este tipo de lectura permite identificar territorios prioritarios para inclusion financiera."
+        )
+
+    return (
+        f"En la vista actual, {kpis['Solicito credito']} de los productores representados solicito credito "
+        f"y {kpis['Obtuvo credito']} lo obtuvo. "
+        f"Tambien se observa {kpis['Cuenta de ahorro']} con cuenta de ahorro y solo {kpis['Seguro agropecuario']} con seguro agropecuario. "
+        "Estos indicadores muestran una inclusion financiera limitada y justifican analizar brechas por territorio, genero y condicion indigena."
     )
-    return completion.choices[0].message.content.strip()
 
 
 def summarize_from_dashboard_context(
@@ -830,11 +911,7 @@ Provincias con menor solicitud de credito:
 {province_preview}
 """
     if not groq_key:
-        return (
-            "La pagina tiene datos cargados, pero falta configurar la API de Groq para generar "
-            "una interpretacion conversacional. Revisa los KPIs, graficos y mapa para responder "
-            "la pregunta con porcentajes ponderados."
-        )
+        return automatic_dashboard_answer(question, kpis, region_df, gap_df, map_df)
 
     from groq import Groq
 
@@ -850,13 +927,16 @@ Pregunta del usuario: {question}
 Contexto disponible en la pagina:
 {context}
 """
-    client = Groq(api_key=groq_key)
-    completion = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-    )
-    return completion.choices[0].message.content.strip()
+    try:
+        client = Groq(api_key=groq_key)
+        completion = client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+        return completion.choices[0].message.content.strip()
+    except Exception:
+        return automatic_dashboard_answer(question, kpis, region_df, gap_df, map_df)
 
 
 def render_speech_button(answer: str) -> None:
