@@ -1456,11 +1456,8 @@ def render_methodology(source_label: str) -> None:
 
 
 def render_sidebar_status(source_label: str, db_url: str | None, groq_key: str | None) -> None:
+    _ = source_label, db_url, groq_key
     with st.sidebar:
-        st.markdown("### Estado cloud")
-        st.caption(f"Datos: {source_label}")
-        st.caption("Supabase: listo" if db_url else "Supabase: pendiente de secrets")
-        st.caption("Groq IA: listo" if groq_key else "Groq IA: pendiente de secrets")
         st.markdown("---")
         st.markdown(
             """
