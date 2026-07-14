@@ -1,3 +1,5 @@
+import html
+import json
 import os
 import re
 from pathlib import Path
@@ -5,25 +7,53 @@ from typing import Any
 
 # pylint: disable=import-error,broad-exception-caught
 import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 import pydeck as pdk
+import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from sqlalchemy import create_engine, text
 
 
-APP_TITLE = "Brechas de acceso a credito agropecuario en Peru"
-APP_SUBTITLE = "Genero, etnicidad y territorio | ENA 2025"
+PAPER_TITLE = (
+    "Brechas de genero, etnicidad y territorio en el acceso a credito agropecuario "
+    "en Peru: un enfoque geoespacial con IA (ENA 2025)"
+)
 LOCAL_DATA_PATH = Path(__file__).with_name("productores_ena2025.parquet")
+PERU_DEPARTMENTS_GEOJSON_URL = (
+    "https://raw.githubusercontent.com/juaneladio/peru-geojson/master/"
+    "peru_departamental_simple.geojson"
+)
 
 REGIONS = ["Costa", "Sierra", "Selva"]
 SEXES = ["Hombre", "Mujer"]
-INDIGENOUS_OPTIONS = {
-    "Todos": None,
-    "Indigena": 1,
-    "No indigena": 0,
+INDIGENOUS_OPTIONS = {"Todos": None, "Indigena": 1, "No indigena": 0}
+
+PALETTE = {
+    "forest": "#0F2A20",
+    "forest_2": "#183A2E",
+    "green": "#2E6F40",
+    "sage": "#A8C3A0",
+    "gold": "#D6A84F",
+    "clay": "#A45C40",
+    "cream": "#F7F3E8",
+    "ink": "#17201B",
+    "muted": "#8EA197",
+    "card": "rgba(255, 255, 255, .08)",
+}
+
+INDICATOR_LABELS = {
+    "solicito_credito_pct": "Solicito credito",
+    "obtuvo_credito_pct": "Obtuvo credito",
+    "ahorro_pct": "Cuenta de ahorro",
+    "seguro_pct": "Seguro agropecuario",
+    "asistencia_pct": "Asistencia tecnica",
 }
 
 DICTIONARY_CONTEXT = """
-Tabla unica: productores. Regla critica: para porcentajes poblacionales usar
+Tabla unica: productores.
+Regla critica: para porcentajes poblacionales usar:
 SUM(indicador_bin * factor_productor) / SUM(factor_productor) * 100.
 
 Columnas clave:
@@ -49,92 +79,181 @@ def inject_theme() -> None:
         """
         <style>
         :root {
-            --ena-forest: #183A2E;
-            --ena-green: #2E6F40;
-            --ena-sage: #A8C3A0;
-            --ena-gold: #D6A84F;
-            --ena-clay: #A45C40;
-            --ena-cream: #F7F3E8;
-            --ena-ink: #17201B;
+            --forest: #0F2A20;
+            --forest-2: #183A2E;
+            --green: #2E6F40;
+            --sage: #A8C3A0;
+            --gold: #D6A84F;
+            --clay: #A45C40;
+            --cream: #F7F3E8;
+            --ink: #17201B;
+            --muted: #8EA197;
         }
 
         .stApp {
-            background: linear-gradient(180deg, #F7F3E8 0%, #FFFFFF 42%);
-            color: var(--ena-ink);
+            background:
+                radial-gradient(circle at 10% 8%, rgba(214, 168, 79, .22), transparent 26%),
+                radial-gradient(circle at 92% 4%, rgba(46, 111, 64, .28), transparent 28%),
+                linear-gradient(180deg, #081611 0%, #0F2A20 48%, #10251D 100%);
+            color: var(--cream);
+        }
+
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, rgba(15, 42, 32, .98), rgba(24, 58, 46, .98));
+            border-right: 1px solid rgba(247, 243, 232, .12);
+        }
+
+        section[data-testid="stSidebar"] * {
+            color: #F7F3E8;
+        }
+
+        .block-container {
+            padding-top: 1.2rem;
+            max-width: 1380px;
         }
 
         .hero {
-            padding: 1.5rem 1.6rem;
-            border-radius: 26px;
+            padding: clamp(1.2rem, 3vw, 2.2rem);
+            border-radius: 30px;
             background:
-                radial-gradient(circle at top right, rgba(214, 168, 79, .28), transparent 28%),
-                linear-gradient(135deg, #183A2E 0%, #2E6F40 100%);
-            color: white;
-            box-shadow: 0 18px 50px rgba(24, 58, 46, .18);
-            margin-bottom: 1.2rem;
+                linear-gradient(135deg, rgba(15, 42, 32, .96), rgba(46, 111, 64, .88)),
+                radial-gradient(circle at top right, rgba(214, 168, 79, .35), transparent 35%);
+            color: #F7F3E8;
+            border: 1px solid rgba(247, 243, 232, .16);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, .28);
+            margin-bottom: 1.1rem;
         }
 
         .hero h1 {
-            margin: 0;
-            font-size: clamp(1.8rem, 4vw, 3.2rem);
-            line-height: 1.04;
-            letter-spacing: -.04em;
+            font-size: clamp(1.65rem, 4vw, 3.5rem);
+            line-height: 1.03;
+            letter-spacing: -.045em;
+            margin: .2rem 0 .75rem;
         }
 
         .hero p {
+            font-size: 1.05rem;
             max-width: 980px;
-            margin: .7rem 0 0;
-            color: rgba(255, 255, 255, .88);
-            font-size: 1.03rem;
+            color: rgba(247, 243, 232, .86);
+            margin-bottom: 0;
         }
 
-        .cloud-badge {
-            display: inline-flex;
-            gap: .45rem;
-            align-items: center;
-            padding: .35rem .7rem;
-            border-radius: 999px;
-            background: rgba(255,255,255,.14);
-            border: 1px solid rgba(255,255,255,.2);
-            font-size: .86rem;
+        .badge-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .55rem;
             margin-bottom: .85rem;
         }
 
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            padding: .42rem .74rem;
+            border-radius: 999px;
+            background: rgba(247, 243, 232, .10);
+            border: 1px solid rgba(247, 243, 232, .18);
+            color: rgba(247, 243, 232, .92);
+            font-size: .83rem;
+        }
+
+        .kpi-card {
+            min-height: 138px;
+            padding: 1rem;
+            border-radius: 22px;
+            background:
+                linear-gradient(180deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .06));
+            border: 1px solid rgba(247, 243, 232, .14);
+            box-shadow: 0 16px 40px rgba(0, 0, 0, .18);
+        }
+
+        .kpi-label {
+            color: rgba(247, 243, 232, .72);
+            font-size: .84rem;
+            margin-bottom: .55rem;
+        }
+
+        .kpi-value {
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: clamp(1.45rem, 2.6vw, 2.25rem);
+            letter-spacing: -.035em;
+        }
+
+        .kpi-help {
+            color: rgba(247, 243, 232, .56);
+            font-size: .76rem;
+            margin-top: .4rem;
+        }
+
+        .panel {
+            padding: 1.05rem;
+            border-radius: 24px;
+            background: rgba(255, 255, 255, .08);
+            border: 1px solid rgba(247, 243, 232, .12);
+            box-shadow: 0 18px 46px rgba(0, 0, 0, .18);
+        }
+
         .insight-card {
-            border: 1px solid rgba(24, 58, 46, .12);
-            border-left: 6px solid var(--ena-gold);
-            background: rgba(255, 255, 255, .88);
-            padding: 1rem 1.05rem;
-            border-radius: 18px;
-            box-shadow: 0 10px 28px rgba(24, 58, 46, .08);
+            border: 1px solid rgba(214, 168, 79, .38);
+            border-left: 7px solid #D6A84F;
+            background: linear-gradient(135deg, rgba(214, 168, 79, .16), rgba(255, 255, 255, .08));
+            padding: 1.1rem 1.2rem;
+            border-radius: 22px;
+            margin: 1rem 0;
+            color: #F7F3E8;
+        }
+
+        .answer-card {
+            border: 1px solid rgba(168, 195, 160, .35);
+            background: linear-gradient(135deg, rgba(168, 195, 160, .16), rgba(255, 255, 255, .07));
+            border-radius: 22px;
+            padding: 1.1rem 1.2rem;
+            color: #F7F3E8;
+            margin-top: 1rem;
         }
 
         .section-note {
-            color: #52635A;
-            font-size: .95rem;
-            margin-top: -.35rem;
-            margin-bottom: .7rem;
+            color: rgba(247, 243, 232, .66);
+            font-size: .93rem;
+            margin-top: -.25rem;
+            margin-bottom: .8rem;
         }
 
-        [data-testid="stMetric"] {
-            background: rgba(255, 255, 255, .92);
-            border: 1px solid rgba(24, 58, 46, .11);
-            padding: 1rem;
+        .stTabs [data-baseweb="tab-list"] {
+            gap: .4rem;
+        }
+
+        .stTabs [data-baseweb="tab"] {
+            background: rgba(255, 255, 255, .08);
+            border-radius: 999px;
+            padding: .45rem 1rem;
+            color: #F7F3E8;
+        }
+
+        div[data-testid="stDataFrame"] {
             border-radius: 18px;
-            box-shadow: 0 8px 24px rgba(24, 58, 46, .07);
-        }
-
-        [data-testid="stMetricLabel"] {
-            color: #52635A;
-        }
-
-        [data-testid="stMetricValue"] {
-            color: var(--ena-forest);
+            overflow: hidden;
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+
+def plotly_layout(fig: go.Figure, height: int = 410) -> go.Figure:
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#F7F3E8", "family": "Inter, Segoe UI, sans-serif"},
+        height=height,
+        margin={"l": 10, "r": 18, "t": 34, "b": 10},
+        legend_title_text="",
+        hoverlabel={"bgcolor": "#F7F3E8", "font_color": "#17201B"},
+    )
+    fig.update_xaxes(gridcolor="rgba(247,243,232,.10)", zerolinecolor="rgba(247,243,232,.16)")
+    fig.update_yaxes(gridcolor="rgba(247,243,232,.08)")
+    return fig
 
 
 @st.cache_resource(show_spinner=False)
@@ -168,9 +287,9 @@ def is_safe_select(sql: str) -> tuple[bool, str]:
     if ";" in cleaned.rstrip(";"):
         return False, "No se permiten multiples sentencias SQL."
     if FORBIDDEN_SQL.search(cleaned):
-        return False, "La consulta contiene una palabra SQL no permitida."
+        return False, "La consulta contiene una operacion no permitida."
     if " productores" not in f" {cleaned.lower()} ":
-        return False, "La consulta debe leer solamente la tabla productores."
+        return False, "La consulta debe leer exclusivamente la tabla productores."
     return True, ""
 
 
@@ -201,6 +320,16 @@ def load_cloud_parquet() -> pd.DataFrame | None:
     return df
 
 
+@st.cache_data(show_spinner=False, ttl=24 * 60 * 60)
+def load_department_boundaries() -> dict[str, Any] | None:
+    try:
+        response = requests.get(PERU_DEPARTMENTS_GEOJSON_URL, timeout=8)
+        response.raise_for_status()
+        return response.json()
+    except Exception:
+        return None
+
+
 def weighted_pct(df: pd.DataFrame, indicator_col: str) -> float:
     valid = df[[indicator_col, "factor_productor"]].dropna()
     factor_total = valid["factor_productor"].sum()
@@ -211,17 +340,26 @@ def weighted_pct(df: pd.DataFrame, indicator_col: str) -> float:
 
 def build_filters() -> dict[str, Any]:
     with st.sidebar:
-        st.header("Filtros de analisis")
+        st.markdown("### Exploracion")
         regions = st.multiselect("Region natural", REGIONS, default=REGIONS)
         sexes = st.multiselect("Sexo del productor", SEXES, default=SEXES)
         indigenous_label = st.selectbox("Condicion indigena", list(INDIGENOUS_OPTIONS.keys()))
-        min_province_n = st.slider("Minimo de observaciones por provincia", 20, 120, 30, 10)
+        min_province_n = st.slider(
+            "Confiabilidad provincial minima",
+            20,
+            120,
+            30,
+            10,
+            help="Oculta provincias con pocas observaciones para evitar porcentajes inestables.",
+        )
+        map_theme = st.radio("Estilo del mapa", ["Oscuro", "Claro"], horizontal=True)
 
     return {
         "regions": regions,
         "sexes": sexes,
         "indigenous": INDIGENOUS_OPTIONS[indigenous_label],
         "min_province_n": min_province_n,
+        "map_theme": map_theme,
     }
 
 
@@ -249,11 +387,43 @@ def sql_where(filters: dict[str, Any]) -> str:
     return " AND ".join(clauses)
 
 
+def classify_gap(access_pct: float) -> str:
+    if access_pct < 8:
+        return "Brecha critica"
+    if access_pct < 15:
+        return "Brecha alta"
+    if access_pct < 25:
+        return "Brecha moderada"
+    return "Mayor inclusion"
+
+
+def gap_color(label: str) -> list[int]:
+    colors = {
+        "Brecha critica": [164, 92, 64, 220],
+        "Brecha alta": [214, 168, 79, 215],
+        "Brecha moderada": [168, 195, 160, 205],
+        "Mayor inclusion": [46, 111, 64, 220],
+    }
+    return colors.get(label, [214, 168, 79, 210])
+
+
+def add_gap_columns(map_df: pd.DataFrame) -> pd.DataFrame:
+    if map_df.empty:
+        return map_df
+    enriched = map_df.copy()
+    enriched["nivel_brecha"] = enriched["solicito_credito_pct"].apply(classify_gap)
+    enriched["color"] = enriched["nivel_brecha"].apply(gap_color)
+    enriched["solicitud_credito"] = enriched["solicito_credito_pct"].map(lambda value: f"{value:.2f}%")
+    return enriched
+
+
 def presentation_kpis() -> dict[str, str]:
     return {
         "Productores representados": "2,509,862",
         "Solicito credito": "10.64%",
         "Obtuvo credito": "9.84%",
+        "Cuenta de ahorro": "29.34%",
+        "Seguro agropecuario": "1.11%",
         "Asistencia tecnica": "3.75%",
     }
 
@@ -265,6 +435,7 @@ def presentation_region_data() -> pd.DataFrame:
             "solicito_credito_pct": [21.71, 13.72, 7.85],
             "obtuvo_credito_pct": [21.02, 12.16, 7.23],
             "ahorro_pct": [39.24, 35.64, 25.90],
+            "seguro_pct": [1.40, 1.26, 0.83],
         }
     )
 
@@ -280,32 +451,34 @@ def presentation_gap_data() -> pd.DataFrame:
 
 
 def presentation_map_data() -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "provincia": [
-                "Chiclayo",
-                "Contralmirante Villar",
-                "Islay",
-                "Viru",
-                "Asuncion",
-                "Mariscal Luzuriaga",
-                "Pallasca",
-                "Huacaybamba",
-            ],
-            "departamento": [
-                "Lambayeque",
-                "Tumbes",
-                "Arequipa",
-                "La Libertad",
-                "Ancash",
-                "Ancash",
-                "Ancash",
-                "Huanuco",
-            ],
-            "latitud": [-6.77, -3.62, -17.00, -8.41, -9.18, -8.95, -8.25, -9.04],
-            "longitud": [-79.84, -80.43, -72.10, -78.75, -77.40, -77.70, -78.02, -76.95],
-            "solicito_credito_pct": [53.75, 52.50, 44.75, 38.57, 0.00, 0.00, 0.00, 0.00],
-        }
+    return add_gap_columns(
+        pd.DataFrame(
+            {
+                "provincia": [
+                    "Chiclayo",
+                    "Contralmirante Villar",
+                    "Islay",
+                    "Viru",
+                    "Asuncion",
+                    "Mariscal Luzuriaga",
+                    "Pallasca",
+                    "Huacaybamba",
+                ],
+                "departamento": [
+                    "Lambayeque",
+                    "Tumbes",
+                    "Arequipa",
+                    "La Libertad",
+                    "Ancash",
+                    "Ancash",
+                    "Ancash",
+                    "Huanuco",
+                ],
+                "latitud": [-6.77, -3.62, -17.00, -8.41, -9.18, -8.95, -8.25, -9.04],
+                "longitud": [-79.84, -80.43, -72.10, -78.75, -77.40, -77.70, -78.02, -76.95],
+                "solicito_credito_pct": [53.75, 52.50, 44.75, 38.57, 0.00, 0.00, 0.00, 0.00],
+            }
+        )
     )
 
 
@@ -318,6 +491,8 @@ def dashboard_from_dataframe(df: pd.DataFrame, filters: dict[str, Any]):
         "Productores representados": f"{int(round(filtered['factor_productor'].sum())):,}",
         "Solicito credito": f"{weighted_pct(filtered, 'solicito_credito_bin')}%",
         "Obtuvo credito": f"{weighted_pct(filtered, 'obtuvo_credito_bin')}%",
+        "Cuenta de ahorro": f"{weighted_pct(filtered, 'tiene_ahorro_bin')}%",
+        "Seguro agropecuario": f"{weighted_pct(filtered, 'tiene_seguro_bin')}%",
         "Asistencia tecnica": f"{weighted_pct(filtered, 'recibio_asistencia_bin')}%",
     }
 
@@ -329,6 +504,7 @@ def dashboard_from_dataframe(df: pd.DataFrame, filters: dict[str, Any]):
                 "solicito_credito_pct": weighted_pct(group, "solicito_credito_bin"),
                 "obtuvo_credito_pct": weighted_pct(group, "obtuvo_credito_bin"),
                 "ahorro_pct": weighted_pct(group, "tiene_ahorro_bin"),
+                "seguro_pct": weighted_pct(group, "tiene_seguro_bin"),
             }
         )
     region_df = pd.DataFrame(region_rows)
@@ -366,13 +542,15 @@ def dashboard_from_dataframe(df: pd.DataFrame, filters: dict[str, Any]):
                 "latitud": group["latitud"].mean(),
                 "longitud": group["longitud"].mean(),
                 "solicito_credito_pct": weighted_pct(group, "solicito_credito_bin"),
+                "obtuvo_credito_pct": weighted_pct(group, "obtuvo_credito_bin"),
+                "observaciones": len(group),
             }
         )
     map_df = pd.DataFrame(map_rows)
     if not map_df.empty:
         map_df = map_df.sort_values("solicito_credito_pct", ascending=False)
 
-    return kpis, region_df, gap_df, map_df, "Streamlit Cloud + Parquet procesado"
+    return kpis, region_df, gap_df, add_gap_columns(map_df), "Streamlit Cloud + Parquet procesado"
 
 
 def dashboard_from_supabase(db_url: str, filters: dict[str, Any]):
@@ -384,6 +562,8 @@ def dashboard_from_supabase(db_url: str, filters: dict[str, Any]):
       ROUND(SUM(factor_productor)::numeric, 0) AS productores_representados,
       ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct,
       ROUND((SUM(obtuvo_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS obtuvo_credito_pct,
+      ROUND((SUM(tiene_ahorro_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS ahorro_pct,
+      ROUND((SUM(tiene_seguro_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS seguro_pct,
       ROUND((SUM(recibio_asistencia_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS asistencia_pct
     FROM productores
     WHERE {where_clause};
@@ -393,7 +573,8 @@ def dashboard_from_supabase(db_url: str, filters: dict[str, Any]):
       region_txt,
       ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct,
       ROUND((SUM(obtuvo_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS obtuvo_credito_pct,
-      ROUND((SUM(tiene_ahorro_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS ahorro_pct
+      ROUND((SUM(tiene_ahorro_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS ahorro_pct,
+      ROUND((SUM(tiene_seguro_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS seguro_pct
     FROM productores
     WHERE {where_clause} AND region_txt IS NOT NULL
     GROUP BY region_txt
@@ -418,7 +599,9 @@ def dashboard_from_supabase(db_url: str, filters: dict[str, Any]):
     SELECT nombredd AS departamento, nombrepv AS provincia,
       AVG(latitud) AS latitud,
       AVG(longitud) AS longitud,
-      ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct
+      ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct,
+      ROUND((SUM(obtuvo_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS obtuvo_credito_pct,
+      COUNT(*) AS observaciones
     FROM productores
     WHERE {where_clause}
       AND latitud IS NOT NULL
@@ -434,18 +617,20 @@ def dashboard_from_supabase(db_url: str, filters: dict[str, Any]):
     if kpi_df.empty or pd.isna(kpi_df.iloc[0]["productores_representados"]):
         return presentation_kpis(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), "Sin registros"
 
-    kpi_row = kpi_df.iloc[0].to_dict()
+    row = kpi_df.iloc[0].to_dict()
     kpis = {
-        "Productores representados": f"{int(kpi_row['productores_representados']):,}",
-        "Solicito credito": f"{kpi_row['solicito_credito_pct']}%",
-        "Obtuvo credito": f"{kpi_row['obtuvo_credito_pct']}%",
-        "Asistencia tecnica": f"{kpi_row['asistencia_pct']}%",
+        "Productores representados": f"{int(row['productores_representados']):,}",
+        "Solicito credito": f"{row['solicito_credito_pct']}%",
+        "Obtuvo credito": f"{row['obtuvo_credito_pct']}%",
+        "Cuenta de ahorro": f"{row['ahorro_pct']}%",
+        "Seguro agropecuario": f"{row['seguro_pct']}%",
+        "Asistencia tecnica": f"{row['asistencia_pct']}%",
     }
     return (
         kpis,
         run_cached_query(db_url, region_sql),
         run_cached_query(db_url, gap_sql),
-        run_cached_query(db_url, map_sql),
+        add_gap_columns(run_cached_query(db_url, map_sql)),
         "Supabase Cloud + PostGIS",
     )
 
@@ -471,27 +656,32 @@ def generate_sql(question: str, groq_key: str | None) -> str:
     if not groq_key:
         return """SELECT
   region_txt,
-  ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct
+  ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS porcentaje_solicito_credito
 FROM productores
 WHERE region_txt IS NOT NULL AND factor_productor IS NOT NULL
 GROUP BY region_txt
-ORDER BY solicito_credito_pct DESC"""
+ORDER BY porcentaje_solicito_credito DESC"""
 
     from groq import Groq
 
-    client = Groq(api_key=groq_key)
     prompt = f"""
-Eres un especialista senior en PostgreSQL para microdatos agropecuarios.
-Genera SOLO una consulta SQL SELECT, sin explicaciones, sin markdown.
+Eres un analista senior de datos agropecuarios y PostgreSQL.
+Genera SOLO una consulta SQL SELECT, sin markdown ni explicaciones.
 La consulta debe leer exclusivamente la tabla productores.
 Usa SIEMPRE factor_productor para porcentajes poblacionales.
+Usa alias en espanol legibles para usuario final.
 No uses INSERT, UPDATE, DELETE, DROP, ALTER, CREATE ni multiples sentencias.
-Si la pregunta es ambigua, elige el indicador mas defendible y deja alias claros.
 
+Contexto del estudio:
+{PAPER_TITLE}
+Hallazgo central: la exclusion financiera es principalmente territorial y la brecha de genero persiste.
+
+Diccionario:
 {DICTIONARY_CONTEXT}
 
-Pregunta del usuario: {question}
+Pregunta: {question}
 """
+    client = Groq(api_key=groq_key)
     completion = client.chat.completions.create(
         model="llama-3.3-70b-versatile",
         messages=[{"role": "user", "content": prompt}],
@@ -500,33 +690,84 @@ Pregunta del usuario: {question}
     return completion.choices[0].message.content.strip().strip("`")
 
 
-def render_map(map_df: pd.DataFrame) -> None:
-    if map_df.empty:
-        st.info("No hay provincias disponibles con los filtros actuales.")
-        return
+def summarize_answer(question: str, sql: str, result: pd.DataFrame, groq_key: str | None) -> str:
+    if result.empty:
+        return "No se encontraron resultados para la pregunta con los filtros actuales."
 
-    layer = pdk.Layer(
-        "ScatterplotLayer",
-        data=map_df,
-        get_position="[longitud, latitud]",
-        get_radius=8500,
-        get_fill_color="[214, 168 - solicito_credito_pct * 2, 79, 185]",
-        pickable=True,
-        auto_highlight=True,
+    preview = result.head(12).to_markdown(index=False)
+    if not groq_key:
+        return (
+            "La consulta se ejecuto correctamente. Revisa la tabla de resultados para interpretar "
+            "los porcentajes ponderados por factor de expansion."
+        )
+
+    from groq import Groq
+
+    prompt = f"""
+Responde en espanol claro para un usuario no tecnico.
+No menciones que eres una IA. Explica el resultado en 2 a 4 frases.
+Relaciona la respuesta con brechas de genero, etnicidad o territorio si aplica.
+No inventes cifras fuera de la tabla.
+
+Pregunta del usuario:
+{question}
+
+SQL ejecutado:
+{sql}
+
+Resultado:
+{preview}
+"""
+    client = Groq(api_key=groq_key)
+    completion = client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.2,
     )
-    view_state = pdk.ViewState(latitude=-9.19, longitude=-75.02, zoom=4.5, pitch=0)
-    tooltip = {
-        "html": "<b>{departamento} - {provincia}</b><br/>Solicitud de credito: {solicito_credito_pct}%",
-        "style": {"backgroundColor": "#F7F3E8", "color": "#17201B"},
-    }
-    st.pydeck_chart(
-        pdk.Deck(
-            layers=[layer],
-            initial_view_state=view_state,
-            tooltip=tooltip,
-            map_style="mapbox://styles/mapbox/light-v9",
-        ),
-        use_container_width=True,
+    return completion.choices[0].message.content.strip()
+
+
+def render_speech_button(answer: str) -> None:
+    safe_answer = json.dumps(answer)
+    components.html(
+        f"""
+        <div>
+          <button
+            style="
+              background: linear-gradient(135deg, #D6A84F, #A45C40);
+              color: #17201B;
+              border: none;
+              border-radius: 999px;
+              padding: .65rem 1rem;
+              font-weight: 800;
+              cursor: pointer;
+              box-shadow: 0 10px 24px rgba(0,0,0,.25);
+            "
+            onclick='
+              const text = {safe_answer};
+              window.speechSynthesis.cancel();
+              const msg = new SpeechSynthesisUtterance(text);
+              msg.lang = "es-PE";
+              msg.rate = 0.96;
+              window.speechSynthesis.speak(msg);
+            '
+          >Escuchar respuesta</button>
+          <button
+            style="
+              margin-left: .45rem;
+              background: rgba(255,255,255,.12);
+              color: #F7F3E8;
+              border: 1px solid rgba(247,243,232,.2);
+              border-radius: 999px;
+              padding: .65rem 1rem;
+              font-weight: 700;
+              cursor: pointer;
+            "
+            onclick='window.speechSynthesis.cancel();'
+          >Detener lectura</button>
+        </div>
+        """,
+        height=70,
     )
 
 
@@ -534,119 +775,375 @@ def render_hero(source_label: str) -> None:
     st.markdown(
         f"""
         <div class="hero">
-          <div class="cloud-badge">Cloud-first | Fuente activa: {source_label}</div>
-          <h1>{APP_TITLE}</h1>
-          <p>{APP_SUBTITLE}. Sistema escalable para explorar microdatos agropecuarios
-          con Supabase, PostGIS, Streamlit Cloud y consulta conversacional text-to-SQL.</p>
+          <div class="badge-row">
+            <span class="badge">ENA 2025</span>
+            <span class="badge">Big Data cloud</span>
+            <span class="badge">Fuente activa: {html.escape(source_label)}</span>
+            <span class="badge">IA text-to-SQL</span>
+          </div>
+          <h1>{PAPER_TITLE}</h1>
+          <p>
+            Plataforma interactiva para entender como el territorio, el genero y la condicion
+            indigena se relacionan con la inclusion financiera agropecuaria en Peru.
+          </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def render_metrics(kpis: dict[str, str]) -> None:
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Productores representados", kpis["Productores representados"])
-    c2.metric("Solicito credito", kpis["Solicito credito"])
-    c3.metric("Obtuvo credito", kpis["Obtuvo credito"])
-    c4.metric("Asistencia tecnica", kpis["Asistencia tecnica"])
+def render_kpis(kpis: dict[str, str]) -> None:
+    items = [
+        ("Productores representados", kpis["Productores representados"], "Estimacion poblacional con factor de expansion"),
+        ("Solicitaron credito", kpis["Solicito credito"], "Productores que buscaron financiamiento"),
+        ("Obtuvieron credito", kpis["Obtuvo credito"], "Acceso efectivo al credito solicitado"),
+        ("Cuenta de ahorro", kpis["Cuenta de ahorro"], "Indicador de inclusion financiera"),
+        ("Seguro agropecuario", kpis["Seguro agropecuario"], "Cobertura ante riesgo productivo"),
+        ("Asistencia tecnica", kpis["Asistencia tecnica"], "Acceso a soporte tecnico productivo"),
+    ]
+    columns = st.columns(3)
+    for index, (label, value, help_text) in enumerate(items):
+        with columns[index % 3]:
+            st.markdown(
+                f"""
+                <div class="kpi-card">
+                  <div class="kpi-label">{label}</div>
+                  <div class="kpi-value">{value}</div>
+                  <div class="kpi-help">{help_text}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 
-def render_dashboard(region_df: pd.DataFrame, gap_df: pd.DataFrame, map_df: pd.DataFrame) -> None:
-    left, right = st.columns([1, 1.12])
-    with left:
-        st.subheader("Acceso financiero por region")
-        st.markdown('<div class="section-note">Indicadores ponderados por factor de expansion.</div>', unsafe_allow_html=True)
-        if region_df.empty:
-            st.info("No hay datos regionales con los filtros actuales.")
+def rename_region_columns(region_df: pd.DataFrame) -> pd.DataFrame:
+    renamed = region_df.rename(
+        columns={
+            "region_txt": "Region natural",
+            "solicito_credito_pct": "Solicito credito",
+            "obtuvo_credito_pct": "Obtuvo credito",
+            "ahorro_pct": "Cuenta de ahorro",
+            "seguro_pct": "Seguro agropecuario",
+        }
+    )
+    return renamed
+
+
+def rename_gap_columns(gap_df: pd.DataFrame) -> pd.DataFrame:
+    return gap_df.rename(
+        columns={
+            "grupo": "Grupo",
+            "solicito_credito_pct": "Solicito credito",
+            "obtuvo_credito_pct": "Obtuvo credito",
+        }
+    )
+
+
+def render_region_chart(region_df: pd.DataFrame) -> None:
+    if region_df.empty:
+        st.info("No hay datos regionales con los filtros actuales.")
+        return
+    display = rename_region_columns(region_df)
+    long_df = display.melt(
+        id_vars="Region natural",
+        value_vars=["Solicito credito", "Obtuvo credito", "Cuenta de ahorro", "Seguro agropecuario"],
+        var_name="Indicador",
+        value_name="Porcentaje",
+    )
+    fig = px.bar(
+        long_df,
+        y="Region natural",
+        x="Porcentaje",
+        color="Indicador",
+        orientation="h",
+        barmode="group",
+        text="Porcentaje",
+        color_discrete_sequence=[PALETTE["gold"], PALETTE["green"], PALETTE["sage"], PALETTE["clay"]],
+        labels={"Porcentaje": "Porcentaje ponderado (%)"},
+        hover_data={"Porcentaje": ":.2f", "Region natural": True, "Indicador": True},
+    )
+    fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
+    fig.update_layout(yaxis_title="", xaxis_title="Porcentaje ponderado (%)")
+    st.plotly_chart(plotly_layout(fig, 440), use_container_width=True, config={"displayModeBar": True})
+
+
+def render_gap_chart(gap_df: pd.DataFrame) -> None:
+    if gap_df.empty:
+        st.info("No hay datos de brechas con los filtros actuales.")
+        return
+    display = rename_gap_columns(gap_df)
+    long_df = display.melt(
+        id_vars="Grupo",
+        value_vars=["Solicito credito", "Obtuvo credito"],
+        var_name="Indicador",
+        value_name="Porcentaje",
+    )
+    fig = px.bar(
+        long_df,
+        x="Porcentaje",
+        y="Grupo",
+        color="Indicador",
+        orientation="h",
+        barmode="group",
+        text="Porcentaje",
+        color_discrete_sequence=[PALETTE["gold"], PALETTE["sage"]],
+        labels={"Porcentaje": "Porcentaje ponderado (%)"},
+        hover_data={"Porcentaje": ":.2f", "Grupo": True, "Indicador": True},
+    )
+    fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
+    fig.update_layout(yaxis_title="", xaxis_title="Porcentaje ponderado (%)")
+    st.plotly_chart(plotly_layout(fig, 380), use_container_width=True, config={"displayModeBar": True})
+
+
+def render_province_ranking(map_df: pd.DataFrame) -> None:
+    if map_df.empty:
+        st.info("No hay ranking provincial con los filtros actuales.")
+        return
+
+    low = map_df.sort_values("solicito_credito_pct", ascending=True).head(8).copy()
+    high = map_df.sort_values("solicito_credito_pct", ascending=False).head(8).copy()
+    low["Tipo"] = "Mayor brecha"
+    high["Tipo"] = "Mayor inclusion"
+    ranking = pd.concat([low, high], ignore_index=True)
+    ranking["Provincia"] = ranking["departamento"] + " - " + ranking["provincia"]
+
+    fig = px.bar(
+        ranking,
+        x="solicito_credito_pct",
+        y="Provincia",
+        color="Tipo",
+        orientation="h",
+        text="solicito_credito_pct",
+        color_discrete_map={"Mayor brecha": PALETTE["clay"], "Mayor inclusion": PALETTE["green"]},
+        labels={"solicito_credito_pct": "Solicito credito (%)"},
+        hover_data={
+            "solicito_credito_pct": ":.2f",
+            "obtuvo_credito_pct": ":.2f",
+            "observaciones": True,
+            "Tipo": True,
+        },
+    )
+    fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
+    fig.update_layout(yaxis_title="", xaxis_title="Solicitud de credito ponderada (%)")
+    st.plotly_chart(plotly_layout(fig, 520), use_container_width=True, config={"displayModeBar": True})
+
+
+def render_map(map_df: pd.DataFrame, map_theme: str) -> None:
+    if map_df.empty:
+        st.info("No hay provincias disponibles con los filtros actuales.")
+        return
+
+    boundaries = load_department_boundaries()
+    layers: list[pdk.Layer] = []
+    if boundaries:
+        layers.append(
+            pdk.Layer(
+                "GeoJsonLayer",
+                data=boundaries,
+                stroked=True,
+                filled=True,
+                get_fill_color=[20, 44, 35, 28] if map_theme == "Oscuro" else [46, 111, 64, 24],
+                get_line_color=[247, 243, 232, 145] if map_theme == "Oscuro" else [24, 58, 46, 150],
+                line_width_min_pixels=1,
+                pickable=False,
+            )
+        )
+
+    layers.append(
+        pdk.Layer(
+            "ScatterplotLayer",
+            data=map_df,
+            get_position="[longitud, latitud]",
+            get_radius=10500,
+            get_fill_color="color",
+            get_line_color=[255, 255, 255, 210],
+            line_width_min_pixels=1,
+            pickable=True,
+            auto_highlight=True,
+        )
+    )
+
+    tooltip = {
+        "html": """
+        <div style="font-family:Inter,Segoe UI,sans-serif;">
+          <b>{departamento} - {provincia}</b><br/>
+          Solicito credito: <b>{solicitud_credito}</b><br/>
+          Nivel: <b>{nivel_brecha}</b><br/>
+          Observaciones: {observaciones}
+        </div>
+        """,
+        "style": {"backgroundColor": "#F7F3E8", "color": "#17201B"},
+    }
+    style = (
+        "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+        if map_theme == "Oscuro"
+        else "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
+    )
+    st.pydeck_chart(
+        pdk.Deck(
+            layers=layers,
+            initial_view_state=pdk.ViewState(latitude=-9.19, longitude=-75.02, zoom=4.4),
+            tooltip=tooltip,
+            map_style=style,
+        ),
+        use_container_width=True,
+    )
+
+
+def render_ai_panel(db_url: str | None, groq_key: str | None, source_label: str) -> None:
+    st.markdown('<div class="panel">', unsafe_allow_html=True)
+    st.subheader("Consulta a la IA sobre las brechas")
+    st.markdown(
+        """
+        <div class="section-note">
+        Haz una pregunta en lenguaje natural. El sistema genera SQL, lo valida,
+        consulta Supabase y devuelve una interpretacion clara para el usuario.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    examples = [
+        "Que regiones tienen menor acceso al credito agropecuario?",
+        "Cual es la brecha entre hombres y mujeres en solicitud de credito?",
+        "Los productores indigenas tienen menor acceso al credito?",
+        "Cuales son las provincias con mayor brecha financiera?",
+        "Que indicador muestra mayor exclusion financiera?",
+    ]
+    selected = st.selectbox("Preguntas sugeridas", examples)
+    question = st.text_area(
+        "Escribe tu pregunta",
+        value=selected,
+        height=95,
+        placeholder="Ejemplo: Cual es la diferencia entre Costa y Sierra en acceso al credito?",
+    )
+
+    col_ask, col_status = st.columns([0.28, 0.72])
+    with col_ask:
+        ask = st.button("Consultar IA", type="primary", use_container_width=True)
+    with col_status:
+        if source_label == "Supabase Cloud + PostGIS":
+            st.success("Conectado a Supabase para responder con datos reales.")
         else:
-            st.bar_chart(region_df.set_index("region_txt"), color=["#2E6F40", "#D6A84F", "#A45C40"])
+            st.warning("Para respuestas ejecutadas en SQL, configura Supabase en Streamlit Secrets.")
 
-        st.subheader("Brechas por grupo")
-        st.markdown('<div class="section-note">Comparacion de solicitud y obtencion de credito.</div>', unsafe_allow_html=True)
-        if gap_df.empty:
-            st.info("No hay datos de brechas con los filtros actuales.")
+    if ask:
+        if not db_url:
+            st.error("Falta configurar la conexion de Supabase en Streamlit Cloud.")
         else:
-            st.bar_chart(gap_df.set_index("grupo"), color=["#2E6F40", "#D6A84F"])
+            with st.spinner("Generando SQL, validando seguridad y consultando Supabase..."):
+                sql = generate_sql(question, groq_key)
+                valid, error = is_safe_select(sql)
+                if not valid:
+                    st.error(error)
+                    st.session_state["ai_sql"] = sql
+                else:
+                    result = run_query(db_url, with_limit(sql, 200))
+                    answer = summarize_answer(question, sql, result, groq_key)
+                    st.session_state["ai_sql"] = sql
+                    st.session_state["ai_result"] = result
+                    st.session_state["ai_answer"] = answer
 
-    with right:
-        st.subheader("Mapa provincial")
-        st.markdown('<div class="section-note">Cada punto representa el promedio provincial de productores georreferenciados.</div>', unsafe_allow_html=True)
-        render_map(map_df)
+    if st.session_state.get("ai_answer"):
+        answer = st.session_state["ai_answer"]
+        st.markdown(
+            f"""
+            <div class="answer-card">
+              <b>Respuesta interpretada</b><br/><br/>
+              {html.escape(answer)}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        render_speech_button(answer)
 
+    if st.session_state.get("ai_sql"):
+        with st.expander("Ver SQL generado y resultado"):
+            st.code(st.session_state["ai_sql"], language="sql")
+            if st.session_state.get("ai_result") is not None:
+                st.dataframe(st.session_state["ai_result"], use_container_width=True)
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def render_insight() -> None:
     st.markdown(
         """
         <div class="insight-card">
-        <strong>Hallazgo central:</strong> la exclusion financiera agropecuaria es
-        principalmente territorial. La brecha indigena descriptiva se explica en gran
-        parte por concentracion en la Sierra, mientras que la brecha de genero persiste
-        aun controlando por territorio, educacion y edad.
+          <h3 style="margin-top:0;">Lectura central del estudio</h3>
+          <p>
+            El acceso al credito agropecuario no se distribuye de forma homogenea.
+            La evidencia muestra un patron territorial fuerte: la Sierra concentra
+            menores niveles de solicitud y obtencion de credito frente a la Costa.
+            La brecha indigena descriptiva se entiende mejor al considerar ese
+            componente territorial, mientras que la brecha de genero se mantiene
+            incluso despues de controlar por region, educacion y edad.
+          </p>
+          <p style="margin-bottom:0;color:rgba(247,243,232,.72);">
+            En terminos de politica publica, el resultado apunta a inclusion financiera
+            territorial, asistencia tecnica y servicios adaptados a productores familiares.
+          </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def render_chat(db_url: str | None, groq_key: str | None, source_label: str) -> None:
-    st.subheader("Asistente IA text-to-SQL")
-    st.write(
-        "El asistente convierte preguntas en SQL auditable. La app valida que sea una consulta "
-        "`SELECT` antes de ejecutarla contra Supabase Cloud."
-    )
+def render_methodology(source_label: str) -> None:
+    st.subheader("Como interpretar este sistema")
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.markdown(
+            """
+            <div class="panel">
+            <b>Datos</b><br/>
+            Microdatos ENA 2025 integrados en una tabla analitica de productores.
+            Los porcentajes usan factor de expansion, no conteos simples.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col2:
+        st.markdown(
+            """
+            <div class="panel">
+            <b>Escalabilidad</b><br/>
+            Colab procesa, Supabase almacena, Streamlit Cloud publica y el usuario
+            consulta desde navegador sin depender de hardware local.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col3:
+        st.markdown(
+            f"""
+            <div class="panel">
+            <b>Fuente activa</b><br/>
+            {html.escape(source_label)}<br/>
+            El chat ejecuta consultas reales cuando Supabase esta conectado.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    if source_label != "Supabase Cloud + PostGIS":
-        st.info("Para ejecutar SQL real desde el chat, configura `SUPABASE_DB_URL` en Streamlit Cloud.")
 
-    examples = [
-        "Que porcentaje ponderado solicito credito por region natural?",
-        "Cuales son las 10 provincias con menor solicitud de credito?",
-        "Cual es la brecha de solicitud de credito entre hombres y mujeres?",
-        "Que porcentaje de productores indigenas obtuvo credito?",
-    ]
-    selected_example = st.selectbox("Pregunta sugerida", examples)
-    question = st.text_input("Pregunta en lenguaje natural", selected_example)
-
-    if st.button("Generar SQL seguro", type="primary"):
-        sql = generate_sql(question, groq_key)
-        st.session_state["generated_sql"] = sql
-
-    sql = st.text_area("SQL generado", st.session_state.get("generated_sql", ""), height=190)
-    valid, error = is_safe_select(sql)
-    if sql and not valid:
-        st.error(error)
-
-    if st.button("Ejecutar en Supabase"):
-        valid, error = is_safe_select(sql)
-        if not valid:
-            st.error(error)
-        elif not db_url:
-            st.warning("Falta configurar `SUPABASE_DB_URL` en los secrets de Streamlit Cloud.")
-        else:
-            result = run_query(db_url, with_limit(sql))
-            st.dataframe(result, use_container_width=True)
-
-
-def render_methodology() -> None:
-    st.subheader("Metodologia resumida")
-    st.markdown(
-        """
-        - **Fuente:** Encuesta Nacional Agropecuaria 2025 del INEI.
-        - **Unidad de analisis:** productor agropecuario que dirige la unidad agropecuaria.
-        - **Tabla analitica:** `productores`, 41,164 registros y 45 variables.
-        - **Estimacion poblacional:** todos los porcentajes usan `factor_productor`.
-        - **Modelo:** regresion logistica para separar genero, etnicidad, educacion, edad y territorio.
-        - **Espacial:** I de Moran provincial significativo, con robustez para k = 4, 5, 6 y 8.
-        - **Arquitectura:** Colab para procesamiento, Supabase/PostGIS para persistencia,
-          Streamlit Cloud para disponibilidad publica y Groq para text-to-SQL.
-        """
-    )
-    st.warning(
-        "El paper final no se genera aun. Primero se valida que el dashboard, Supabase y el chat funcionen correctamente."
-    )
+def render_sidebar_status(source_label: str, db_url: str | None, groq_key: str | None) -> None:
+    with st.sidebar:
+        st.markdown("### Estado cloud")
+        st.caption(f"Datos: {source_label}")
+        st.caption("Supabase: listo" if db_url else "Supabase: pendiente de secrets")
+        st.caption("Groq IA: listo" if groq_key else "Groq IA: pendiente de secrets")
+        st.markdown("---")
+        st.markdown(
+            """
+            **Nota:** los porcentajes representan poblacion expandida.
+            No son porcentajes simples de la muestra.
+            """
+        )
 
 
 def main() -> None:
-    st.set_page_config(page_title=APP_TITLE, page_icon="ENA", layout="wide")
+    st.set_page_config(page_title=PAPER_TITLE, page_icon="ENA", layout="wide")
     inject_theme()
 
     db_url = get_db_url()
@@ -665,26 +1162,52 @@ def main() -> None:
             "Vista de presentacion",
         )
 
-    with st.sidebar:
-        st.header("Infraestructura")
-        st.write("Datos:", source_label)
-        st.write("Supabase:", "Conectado" if db_url else "No configurado")
-        st.write("Groq LLM:", "Conectado" if groq_key else "No configurado")
-        st.caption("El flujo final esperado es Supabase Cloud + Streamlit Cloud.")
-
+    render_sidebar_status(source_label, db_url, groq_key)
     render_hero(source_label)
-    render_metrics(kpis)
+    render_kpis(kpis)
 
-    tab_dashboard, tab_chat, tab_method = st.tabs(["Dashboard", "Asistente IA", "Metodologia"])
+    st.markdown("<br/>", unsafe_allow_html=True)
+    render_ai_panel(db_url, groq_key, source_label)
 
-    with tab_dashboard:
-        render_dashboard(region_df, gap_df, map_df)
+    st.markdown("<br/>", unsafe_allow_html=True)
+    tabs = st.tabs(["Panorama territorial", "Brechas por grupo", "Mapa interactivo", "Escalabilidad y metodo"])
 
-    with tab_chat:
-        render_chat(db_url, groq_key, source_label)
+    with tabs[0]:
+        st.subheader("Acceso financiero por region natural")
+        st.markdown(
+            '<div class="section-note">Pasa el cursor sobre cada barra para ver el indicador y el porcentaje ponderado.</div>',
+            unsafe_allow_html=True,
+        )
+        render_region_chart(region_df)
+        render_insight()
 
-    with tab_method:
-        render_methodology()
+    with tabs[1]:
+        st.subheader("Comparacion por genero y condicion indigena")
+        st.markdown(
+            '<div class="section-note">Las etiquetas estan expresadas en lenguaje de usuario, no como nombres tecnicos de columnas.</div>',
+            unsafe_allow_html=True,
+        )
+        render_gap_chart(gap_df)
+
+    with tabs[2]:
+        col_map, col_rank = st.columns([1.12, 0.88])
+        with col_map:
+            st.subheader("Mapa provincial de brechas")
+            st.markdown(
+                '<div class="section-note">Los limites departamentales se muestran como referencia; los puntos resumen provincias con datos suficientes.</div>',
+                unsafe_allow_html=True,
+            )
+            render_map(map_df, filters["map_theme"])
+        with col_rank:
+            st.subheader("Provincias extremas")
+            st.markdown(
+                '<div class="section-note">Comparacion entre provincias con menor y mayor acceso a credito.</div>',
+                unsafe_allow_html=True,
+            )
+            render_province_ranking(map_df)
+
+    with tabs[3]:
+        render_methodology(source_label)
 
 
 if __name__ == "__main__":
