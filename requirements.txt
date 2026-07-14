@@ -1,0 +1,7 @@
+streamlit
+pandas
+pyarrow
+sqlalchemy
+psycopg2-binary
+pydeck
+groq
