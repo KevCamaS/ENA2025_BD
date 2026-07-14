@@ -1283,16 +1283,22 @@ def render_ai_panel(
     if ask:
         if db_url:
             with st.spinner("Generando SQL, validando seguridad y consultando Supabase..."):
-                sql = generate_sql(question, groq_key)
-                valid, error = is_safe_select(sql)
-                if not valid:
-                    st.error(error)
-                    st.session_state["ai_sql"] = sql
-                else:
-                    result = run_query(db_url, with_limit(sql, 200))
-                    answer = summarize_answer(question, sql, result, groq_key)
-                    st.session_state["ai_sql"] = sql
-                    st.session_state["ai_result"] = result
+                try:
+                    sql = generate_sql(question, groq_key)
+                    valid, error = is_safe_select(sql)
+                    if not valid:
+                        st.error(error)
+                        st.session_state["ai_sql"] = sql
+                    else:
+                        result = run_query(db_url, with_limit(sql, 200))
+                        answer = summarize_answer(question, sql, result, groq_key)
+                        st.session_state["ai_sql"] = sql
+                        st.session_state["ai_result"] = result
+                        st.session_state["ai_answer"] = answer
+                except Exception:
+                    answer = summarize_from_dashboard_context(question, kpis, region_df, gap_df, map_df, None)
+                    st.session_state["ai_sql"] = ""
+                    st.session_state["ai_result"] = None
                     st.session_state["ai_answer"] = answer
         elif "Parquet" in source_label:
             with st.spinner("Interpretando los datos cargados en la pagina..."):
