@@ -1,60 +1,128 @@
 # ENA 2025: brechas de genero, etnicidad y territorio en el acceso a credito agropecuario
 
-Proyecto de Big Data aplicado a microdatos de la Encuesta Nacional Agropecuaria 2025 del INEI.
+Proyecto de Big Data aplicado a microdatos de la Encuesta Nacional Agropecuaria 2025 del INEI. El objetivo es analizar brechas de acceso a credito agropecuario en Peru mediante una arquitectura cloud, escalable y consultable desde un dashboard web.
 
-## Objetivo
+Repositorio: [KevCamaS/ENA2025_BD](https://github.com/KevCamaS/ENA2025_BD)
 
-Construir un sistema cloud-first, escalable y disponible por link publico para analizar si mujeres, productores indigenas y territorios rurales alejados tienen menor acceso a credito agropecuario en Peru. El producto combina:
+## Pregunta de investigacion
 
-- ETL ejecutado en Google Colab.
-- Base cloud en Supabase/PostgreSQL con PostGIS.
-- Dashboard publico en Streamlit Community Cloud.
-- Chat text-to-SQL para consultar datos reales mediante lenguaje natural.
-- Validacion cloud reproducible desde Colab.
+Las mujeres, los productores indigenas y los territorios rurales alejados tienen menor acceso a credito agropecuario en Peru?
 
-## Hallazgo central
+## Objetivo general
 
-La exclusion financiera del agro peruano es principalmente territorial, no etnica. El descriptivo muestra menor acceso de productores indigenas, pero el modelo logistico indica que esa brecha se explica en gran medida por concentracion territorial en la Sierra. La brecha de genero si persiste al controlar por territorio.
+Desarrollar una solucion cloud-first para integrar, analizar y visualizar microdatos agropecuarios de la ENA 2025, identificando brechas de acceso a credito por genero, etnicidad y territorio.
 
-## Arquitectura cloud-first
+## Objetivos especificos
 
-```text
-Google Colab -> Supabase/PostgreSQL + PostGIS -> GitHub -> Streamlit Cloud
-                                                        |
-                                                        v
-                                     Dashboard dinamico + mapa + chat text-to-SQL
+- Procesar microdatos de la ENA 2025 y consolidarlos en una tabla analitica de productores.
+- Calcular indicadores poblacionales usando el factor de expansion muestral.
+- Comparar el acceso a credito por genero, condicion indigena y region natural.
+- Incorporar analisis geoespacial para identificar patrones territoriales.
+- Publicar un dashboard interactivo en la nube.
+- Implementar un asistente text-to-SQL para consultar datos reales en lenguaje natural.
+
+## Hallazgo principal
+
+La exclusion financiera del agro peruano es principalmente territorial. Aunque el analisis descriptivo muestra menor acceso de productores indigenas, el modelo multivariado indica que esta brecha se explica en gran parte por la concentracion territorial en la Sierra. La brecha de genero si persiste aun controlando por territorio, educacion y edad.
+
+## Datos
+
+- Fuente: Encuesta Nacional Agropecuaria 2025, INEI Peru.
+- Unidad de analisis: productor agropecuario.
+- Registros procesados: 41,164 productores.
+- Poblacion representada: 2,509,862 productores agropecuarios.
+- Tabla principal: `productores`.
+- Variable de ponderacion: `factor_productor`.
+
+Para porcentajes poblacionales se utiliza:
+
+```sql
+SUM(indicador_bin * factor_productor) / SUM(factor_productor) * 100
 ```
 
-La app esta pensada para operar desde Supabase Cloud. No depende del hardware local: el procesamiento historico se realizo en Colab, la persistencia vive en Supabase, la publicacion se hace en Streamlit Cloud y las consultas del usuario se ejecutan como agregados SQL. El chat valida que solo se ejecuten sentencias `SELECT`.
+## Resultados clave
 
-## Archivos principales
+| Indicador | Valor poblacional |
+| --- | ---: |
+| Productores representados | 2,509,862 |
+| Solicito credito | 10.64% |
+| Obtuvo credito | 9.84% |
+| Tiene seguro agropecuario | 1.11% |
+| Tiene cuenta de ahorro | 29.34% |
+| Recibio asistencia tecnica | 3.75% |
 
-- `app.py`: dashboard Streamlit cloud-first con filtros, mapa, Supabase y chat SQL seguro.
-- `requirements.txt`: dependencias para Streamlit Cloud.
-- `secrets.example.toml`: plantilla de credenciales, no subir credenciales reales.
-- `SUPABASE_OPTIMIZACION.sql`: indices y verificaciones para Supabase.
-- `GUIA_CLOUD_90_MIN.md`: pasos para culminar despliegue en 90 minutos.
-- `COLAB_VALIDACION_CLOUD.md`: celdas listas para validar desde Google Colab.
-- `CONTEXTO_PROYECTO_ENA2025.md`: contexto metodologico completo.
-- `diccionario_compacto.md`: diccionario de la tabla `productores`.
-- `OBJETIVOS_Y_DEFENSA.md`: objetivos y defensa del proyecto.
-- `preguntas_evaluacion_llm.csv`: banco de preguntas para evaluar text-to-SQL.
+Brechas destacadas:
 
-## Ejecucion recomendada
+- Mujeres: menor probabilidad de solicitar credito frente a hombres.
+- Sierra: menor acceso financiero frente a Costa y Selva.
+- Etnicidad: la brecha descriptiva se reduce al controlar por territorio.
+- I de Moran provincial: autocorrelacion espacial positiva y significativa.
 
-La ejecucion final es cloud:
+## Arquitectura
 
-1. Supabase almacena la tabla `productores`.
-2. GitHub contiene el codigo.
-3. Streamlit Cloud instala `requirements.txt`.
-4. Streamlit Cloud recibe secrets y consulta Supabase.
-5. Colab se usa para validaciones y ejecuciones tecnicas reproducibles.
+```text
+Google Colab
+    |
+    v
+Supabase PostgreSQL + PostGIS
+    |
+    v
+Streamlit Community Cloud
+    |
+    v
+Dashboard interactivo + mapa provincial + asistente text-to-SQL
+```
 
-La app conserva una vista de presentacion si faltan secrets, pero el flujo final esperado es Supabase Cloud + PostGIS.
+El proyecto esta disenado para ejecutarse en nube. El procesamiento se realizo en Google Colab, la base analitica se aloja en Supabase/PostgreSQL con PostGIS y la aplicacion se publica mediante Streamlit Community Cloud.
 
-## Secrets requeridos
+## Funcionalidades del dashboard
 
-En Streamlit Cloud, pegar este contenido en `Settings > Secrets`:
+- Indicadores principales de inclusion financiera agropecuaria.
+- Filtros por region natural, sexo y condicion indigena.
+- Visualizacion de brechas por grupo.
+- Mapa provincial de acceso a credito.
+- Seccion metodologica para interpretar los resultados.
+- Asistente IA text-to-SQL con validacion de seguridad.
+
+El asistente solo permite consultas `SELECT` sobre la tabla `productores`, evitando operaciones destructivas como `INSERT`, `UPDATE`, `DELETE`, `DROP` o `ALTER`.
+
+## Tecnologias utilizadas
+
+- Python
+- Pandas
+- Streamlit
+- Pydeck
+- Supabase
+- PostgreSQL
+- PostGIS
+- SQLAlchemy
+- Groq API
+- Google Colab
+- GitHub
+
+## Estructura del repositorio
+
+```text
+.
+├── app.py
+├── requirements.txt
+├── README.md
+├── SUPABASE_OPTIMIZACION.sql
+├── diccionario_compacto.md
+├── preguntas_evaluacion_llm.csv
+├── productores_ena2025.parquet
+├── secrets.example.toml
+└── .gitignore
+```
+
+## Despliegue en Streamlit Cloud
+
+1. Crear una aplicacion en Streamlit Community Cloud.
+2. Seleccionar este repositorio y usar `app.py` como archivo principal.
+3. Configurar los secrets de conexion.
+4. Ejecutar el despliegue.
+
+Formato de secrets:
 
 ```toml
 [supabase]
@@ -64,20 +132,33 @@ db_url = "postgresql://postgres.poizgdbdacqqyajdbnpv:TU_PASSWORD@aws-1-us-west-1
 api_key = "gsk_TU_API_KEY"
 ```
 
-## Deploy publico por link
+## Optimizacion de Supabase
 
-1. Crear un repositorio en GitHub.
-2. Subir los archivos del repo a GitHub.
-3. Entrar a Streamlit Community Cloud: `https://share.streamlit.io`.
-4. Seleccionar el repo, branch principal y archivo `app.py`.
-5. Configurar los secrets de Supabase y Groq.
-6. Presionar Deploy.
-7. Compartir el link generado por Streamlit.
+El archivo `SUPABASE_OPTIMIZACION.sql` crea indices y prepara la columna geografica `geom` con PostGIS para mejorar el rendimiento del dashboard.
 
-## Paper
+Consultas de verificacion:
 
-El paper final queda pendiente hasta validar que el dashboard, Supabase y el chat funcionen correctamente. Cuando el producto este operativo, se genera el manuscrito final usando los resultados y la arquitectura ya estabilizada.
+```sql
+SELECT COUNT(*) FROM productores;
+```
 
-## Frase corta para presentacion
+```sql
+SELECT
+  ROUND(SUM(factor_productor)::numeric, 0) AS productores_representados,
+  ROUND((SUM(solicito_credito_bin * factor_productor) / NULLIF(SUM(factor_productor), 0) * 100)::numeric, 2) AS solicito_credito_pct
+FROM productores
+WHERE factor_productor IS NOT NULL;
+```
 
-Este proyecto demuestra una arquitectura Big Data escalable para microdatos agropecuarios: procesa 30 archivos de ENA 2025, consolida una tabla analitica en Supabase/PostGIS, visualiza brechas territoriales y financieras en Streamlit, y agrega un asistente text-to-SQL que consulta datos reales con controles de seguridad.
+## Ejecucion local opcional
+
+Aunque el enfoque principal es cloud, la aplicacion tambien puede ejecutarse localmente para pruebas:
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Licencia y uso
+
+Este proyecto fue desarrollado con fines academicos y de investigacion aplicada en Big Data. Los microdatos utilizados provienen de una fuente publica del INEI.
