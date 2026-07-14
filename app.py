@@ -25,6 +25,7 @@ PERU_DEPARTMENTS_GEOJSON_URL = (
     "https://raw.githubusercontent.com/juaneladio/peru-geojson/master/"
     "peru_departamental_simple.geojson"
 )
+INEI_CATALOG_URL = "https://www.inei.gob.pe/media/difusion/apps/#p=1"
 
 REGIONS = ["Costa", "Sierra", "Selva"]
 SEXES = ["Hombre", "Mujer"]
@@ -74,7 +75,7 @@ FORBIDDEN_SQL = re.compile(
 )
 
 
-def inject_theme() -> None:
+def inject_theme(theme_mode: str = "Oscuro") -> None:
     st.markdown(
         """
         <style>
@@ -238,21 +239,85 @@ def inject_theme() -> None:
         """,
         unsafe_allow_html=True,
     )
+    if theme_mode == "Claro":
+        st.markdown(
+            """
+            <style>
+            .stApp {
+                background:
+                    radial-gradient(circle at 10% 8%, rgba(214, 168, 79, .22), transparent 24%),
+                    radial-gradient(circle at 92% 2%, rgba(46, 111, 64, .16), transparent 30%),
+                    linear-gradient(180deg, #F7F3E8 0%, #EDF3EA 46%, #FFFFFF 100%);
+                color: #17201B;
+            }
+
+            section[data-testid="stSidebar"] {
+                background: linear-gradient(180deg, #F7F3E8, #EDF3EA);
+                border-right: 1px solid rgba(24, 58, 46, .16);
+            }
+
+            section[data-testid="stSidebar"] * {
+                color: #17201B;
+            }
+
+            .hero {
+                background:
+                    linear-gradient(135deg, rgba(255, 255, 255, .92), rgba(237, 243, 234, .90)),
+                    radial-gradient(circle at top right, rgba(214, 168, 79, .22), transparent 35%);
+                color: #17201B;
+                border: 1px solid rgba(24, 58, 46, .16);
+                box-shadow: 0 24px 70px rgba(24, 58, 46, .14);
+            }
+
+            .hero p,
+            .section-note,
+            .kpi-label,
+            .kpi-help {
+                color: rgba(23, 32, 27, .70);
+            }
+
+            .badge,
+            .kpi-card,
+            .panel,
+            .answer-card,
+            .insight-card {
+                background: rgba(255, 255, 255, .76);
+                color: #17201B;
+                border-color: rgba(24, 58, 46, .14);
+                box-shadow: 0 18px 42px rgba(24, 58, 46, .10);
+            }
+
+            .badge,
+            .kpi-value {
+                color: #17201B;
+            }
+
+            .stTabs [data-baseweb="tab"],
+            div[role="radiogroup"] label {
+                color: #17201B;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 def plotly_layout(fig: go.Figure, height: int = 410) -> go.Figure:
+    theme_mode = st.session_state.get("theme_mode", "Oscuro")
+    is_light = theme_mode == "Claro"
     fig.update_layout(
-        template="plotly_dark",
+        template="plotly_white" if is_light else "plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font={"color": "#F7F3E8", "family": "Inter, Segoe UI, sans-serif"},
+        font={"color": "#17201B" if is_light else "#F7F3E8", "family": "Inter, Segoe UI, sans-serif"},
         height=height,
         margin={"l": 10, "r": 18, "t": 34, "b": 10},
         legend_title_text="",
         hoverlabel={"bgcolor": "#F7F3E8", "font_color": "#17201B"},
     )
-    fig.update_xaxes(gridcolor="rgba(247,243,232,.10)", zerolinecolor="rgba(247,243,232,.16)")
-    fig.update_yaxes(gridcolor="rgba(247,243,232,.08)")
+    grid = "rgba(24,58,46,.12)" if is_light else "rgba(247,243,232,.10)"
+    fig.update_xaxes(gridcolor=grid, zerolinecolor=grid)
+    fig.update_yaxes(gridcolor=grid)
     return fig
 
 
@@ -352,7 +417,13 @@ def build_filters() -> dict[str, Any]:
             10,
             help="Oculta provincias con pocas observaciones para evitar porcentajes inestables.",
         )
-        map_theme = st.radio("Estilo del mapa", ["Oscuro", "Claro"], horizontal=True)
+        default_map_theme = st.session_state.get("theme_mode", "Oscuro")
+        map_theme = st.radio(
+            "Estilo del mapa",
+            ["Oscuro", "Claro"],
+            horizontal=True,
+            index=0 if default_map_theme == "Oscuro" else 1,
+        )
 
     return {
         "regions": regions,
@@ -727,6 +798,67 @@ Resultado:
     return completion.choices[0].message.content.strip()
 
 
+def summarize_from_dashboard_context(
+    question: str,
+    kpis: dict[str, str],
+    region_df: pd.DataFrame,
+    gap_df: pd.DataFrame,
+    map_df: pd.DataFrame,
+    groq_key: str | None,
+) -> str:
+    region_preview = rename_region_columns(region_df).head(10).to_string(index=False) if not region_df.empty else "Sin datos regionales."
+    gap_preview = rename_gap_columns(gap_df).head(10).to_string(index=False) if not gap_df.empty else "Sin datos de grupos."
+    province_preview = (
+        map_df[["departamento", "provincia", "solicito_credito_pct", "nivel_brecha"]]
+        .sort_values("solicito_credito_pct", ascending=True)
+        .head(10)
+        .to_string(index=False)
+        if not map_df.empty
+        else "Sin datos provinciales."
+    )
+    context = f"""
+KPIs:
+{json.dumps(kpis, ensure_ascii=False)}
+
+Indicadores por region:
+{region_preview}
+
+Brechas por grupo:
+{gap_preview}
+
+Provincias con menor solicitud de credito:
+{province_preview}
+"""
+    if not groq_key:
+        return (
+            "La pagina tiene datos cargados, pero falta configurar la API de Groq para generar "
+            "una interpretacion conversacional. Revisa los KPIs, graficos y mapa para responder "
+            "la pregunta con porcentajes ponderados."
+        )
+
+    from groq import Groq
+
+    prompt = f"""
+Responde en espanol claro para un usuario no tecnico.
+Usa solo los datos del contexto. No inventes cifras.
+Explica en 2 a 4 frases y conecta la respuesta con brechas de genero,
+etnicidad o territorio cuando corresponda.
+
+Titulo del estudio: {PAPER_TITLE}
+Pregunta del usuario: {question}
+
+Contexto disponible en la pagina:
+{context}
+"""
+    client = Groq(api_key=groq_key)
+    completion = client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.2,
+    )
+    return completion.choices[0].message.content.strip()
+
+
 def render_speech_button(answer: str) -> None:
     safe_answer = json.dumps(answer)
     components.html(
@@ -775,13 +907,13 @@ def render_hero(source_label: str) -> None:
     st.markdown(
         f"""
         <div class="hero">
+          <h1>{PAPER_TITLE}</h1>
           <div class="badge-row">
             <span class="badge">ENA 2025</span>
             <span class="badge">Big Data cloud</span>
             <span class="badge">Fuente activa: {html.escape(source_label)}</span>
             <span class="badge">IA text-to-SQL</span>
           </div>
-          <h1>{PAPER_TITLE}</h1>
           <p>
             Plataforma interactiva para entender como el territorio, el genero y la condicion
             indigena se relacionan con la inclusion financiera agropecuaria en Peru.
@@ -865,6 +997,16 @@ def render_region_chart(region_df: pd.DataFrame) -> None:
     fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
     fig.update_layout(yaxis_title="", xaxis_title="Porcentaje ponderado (%)")
     st.plotly_chart(plotly_layout(fig, 440), use_container_width=True, config={"displayModeBar": True})
+    st.markdown(
+        """
+        <div class="panel">
+        <b>Por que esta grafica importa:</b> compara regiones naturales porque el hallazgo central
+        del estudio es territorial. Permite ver si el acceso financiero se concentra en Costa,
+        Sierra o Selva y si la brecha se mantiene en varios indicadores, no solo en credito.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_gap_chart(gap_df: pd.DataFrame) -> None:
@@ -893,6 +1035,16 @@ def render_gap_chart(gap_df: pd.DataFrame) -> None:
     fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
     fig.update_layout(yaxis_title="", xaxis_title="Porcentaje ponderado (%)")
     st.plotly_chart(plotly_layout(fig, 380), use_container_width=True, config={"displayModeBar": True})
+    st.markdown(
+        """
+        <div class="panel">
+        <b>Como leer esta comparacion:</b> las barras muestran si la solicitud y obtencion de
+        credito cambian entre hombres, mujeres, productores indigenas y no indigenas. Se usa
+        para separar brechas sociales visibles de patrones explicados por territorio.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_province_ranking(map_df: pd.DataFrame) -> None:
@@ -926,6 +1078,16 @@ def render_province_ranking(map_df: pd.DataFrame) -> None:
     fig.update_traces(texttemplate="%{x:.2f}%", textposition="outside", cliponaxis=False)
     fig.update_layout(yaxis_title="", xaxis_title="Solicitud de credito ponderada (%)")
     st.plotly_chart(plotly_layout(fig, 520), use_container_width=True, config={"displayModeBar": True})
+    st.markdown(
+        """
+        <div class="panel">
+        <b>Por que se muestra un ranking:</b> el promedio nacional oculta extremos locales.
+        Este ranking revela provincias con mayor exclusion y provincias con mayor inclusion,
+        ayudando a convertir el analisis en una lectura territorial accionable.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def render_map(map_df: pd.DataFrame, map_theme: str) -> None:
@@ -990,14 +1152,23 @@ def render_map(map_df: pd.DataFrame, map_theme: str) -> None:
     )
 
 
-def render_ai_panel(db_url: str | None, groq_key: str | None, source_label: str) -> None:
+def render_ai_panel(
+    db_url: str | None,
+    groq_key: str | None,
+    source_label: str,
+    kpis: dict[str, str],
+    region_df: pd.DataFrame,
+    gap_df: pd.DataFrame,
+    map_df: pd.DataFrame,
+) -> None:
     st.markdown('<div class="panel">', unsafe_allow_html=True)
     st.subheader("Consulta a la IA sobre las brechas")
     st.markdown(
         """
         <div class="section-note">
-        Haz una pregunta en lenguaje natural. El sistema genera SQL, lo valida,
-        consulta Supabase y devuelve una interpretacion clara para el usuario.
+        Haz una pregunta en lenguaje natural. Si Supabase esta conectado, el sistema genera SQL,
+        lo valida y consulta la base cloud. Si la fuente activa es el Parquet procesado, responde
+        con los indicadores ya cargados en esta pagina.
         </div>
         """,
         unsafe_allow_html=True,
@@ -1024,13 +1195,13 @@ def render_ai_panel(db_url: str | None, groq_key: str | None, source_label: str)
     with col_status:
         if source_label == "Supabase Cloud + PostGIS":
             st.success("Conectado a Supabase para responder con datos reales.")
+        elif "Parquet" in source_label:
+            st.success("Respuestas habilitadas con los datos procesados cargados en la pagina.")
         else:
-            st.warning("Para respuestas ejecutadas en SQL, configura Supabase en Streamlit Secrets.")
+            st.warning("Para consultas SQL en vivo, configura Supabase en Streamlit Secrets.")
 
     if ask:
-        if not db_url:
-            st.error("Falta configurar la conexion de Supabase en Streamlit Cloud.")
-        else:
+        if db_url:
             with st.spinner("Generando SQL, validando seguridad y consultando Supabase..."):
                 sql = generate_sql(question, groq_key)
                 valid, error = is_safe_select(sql)
@@ -1043,6 +1214,14 @@ def render_ai_panel(db_url: str | None, groq_key: str | None, source_label: str)
                     st.session_state["ai_sql"] = sql
                     st.session_state["ai_result"] = result
                     st.session_state["ai_answer"] = answer
+        elif "Parquet" in source_label:
+            with st.spinner("Interpretando los datos cargados en la pagina..."):
+                answer = summarize_from_dashboard_context(question, kpis, region_df, gap_df, map_df, groq_key)
+                st.session_state["ai_sql"] = ""
+                st.session_state["ai_result"] = None
+                st.session_state["ai_answer"] = answer
+        else:
+            st.error("Falta configurar Supabase o incluir una fuente de datos procesada.")
 
     if st.session_state.get("ai_answer"):
         answer = st.session_state["ai_answer"]
@@ -1089,7 +1268,76 @@ def render_insight() -> None:
     )
 
 
+def render_usage_guide() -> None:
+    st.subheader("De que trata esta pagina y como usarla")
+    col1, col2 = st.columns(2)
+    with col1:
+        st.markdown(
+            """
+            <div class="panel">
+            <b>Proposito</b><br/>
+            Esta pagina convierte microdatos de la ENA 2025 en una lectura accesible sobre
+            brechas de acceso a credito agropecuario. No solo muestra porcentajes: ayuda a
+            interpretar patrones por territorio, genero y condicion indigena.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col2:
+        st.markdown(
+            """
+            <div class="panel">
+            <b>Como navegar</b><br/>
+            Usa los filtros laterales para explorar grupos. Revisa primero los KPIs, luego
+            las regiones, despues el mapa provincial y finalmente consulta a la IA para
+            transformar los resultados en explicaciones claras.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+def render_data_origin() -> None:
+    st.subheader("Origen y preparacion de los datos")
+    st.markdown(
+        f"""
+        <div class="panel">
+        <b>Fuente oficial:</b> los datos provienen de la ENA 2025 (Encuesta Nacional
+        Agropecuaria) publicada por el INEI en su
+        <a href="{INEI_CATALOG_URL}" target="_blank" style="color:#D6A84F;font-weight:800;">
+        catalogo de bases de datos</a>.<br/><br/>
+
+        La ENA no entrega una sola tabla lista para analizar. La fuente original esta organizada
+        en 21 modulos tematicos. Dentro de esos modulos existen CSV, diccionarios de datos y
+        documentacion tecnica. En total se revisaron aproximadamente 30 CSV originales.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """
+        <div class="panel">
+        <b>Proceso ETL aplicado:</b><br/>
+        1. Lectura de archivos originales con formato de ENA.<br/>
+        2. Normalizacion de nombres, tipos y codigos.<br/>
+        3. Limpieza de nulos y valores inconsistentes.<br/>
+        4. Union por llave del productor: anio, segmento, productor y unidad agropecuaria.<br/>
+        5. Seleccion de modulos relevantes: caratula geografica, productor/familia,
+        credito, extension agraria y produccion agricola.<br/>
+        6. Construccion de una tabla analitica final de 41,164 productores y 45 variables.<br/><br/>
+        El archivo Parquet utilizado por la aplicacion no es la fuente original: es el resultado
+        procesado del ETL. La fuente primaria sigue siendo ENA 2025 del INEI.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_methodology(source_label: str) -> None:
+    render_usage_guide()
+    st.markdown("<br/>", unsafe_allow_html=True)
+    render_data_origin()
+    st.markdown("<br/>", unsafe_allow_html=True)
     st.subheader("Como interpretar este sistema")
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -1144,7 +1392,9 @@ def render_sidebar_status(source_label: str, db_url: str | None, groq_key: str |
 
 def main() -> None:
     st.set_page_config(page_title=PAPER_TITLE, page_icon="ENA", layout="wide")
-    inject_theme()
+    with st.sidebar:
+        theme_mode = st.radio("Tema visual", ["Oscuro", "Claro"], horizontal=True, key="theme_mode")
+    inject_theme(theme_mode)
 
     db_url = get_db_url()
     groq_key = get_groq_key()
@@ -1167,12 +1417,17 @@ def main() -> None:
     render_kpis(kpis)
 
     st.markdown("<br/>", unsafe_allow_html=True)
-    render_ai_panel(db_url, groq_key, source_label)
+    render_ai_panel(db_url, groq_key, source_label, kpis, region_df, gap_df, map_df)
 
     st.markdown("<br/>", unsafe_allow_html=True)
-    tabs = st.tabs(["Panorama territorial", "Brechas por grupo", "Mapa interactivo", "Escalabilidad y metodo"])
+    section = st.radio(
+        "Secciones del analisis",
+        ["Panorama territorial", "Brechas por grupo", "Mapa interactivo", "Escalabilidad y metodo"],
+        horizontal=True,
+        key="active_section",
+    )
 
-    with tabs[0]:
+    if section == "Panorama territorial":
         st.subheader("Acceso financiero por region natural")
         st.markdown(
             '<div class="section-note">Pasa el cursor sobre cada barra para ver el indicador y el porcentaje ponderado.</div>',
@@ -1181,7 +1436,7 @@ def main() -> None:
         render_region_chart(region_df)
         render_insight()
 
-    with tabs[1]:
+    if section == "Brechas por grupo":
         st.subheader("Comparacion por genero y condicion indigena")
         st.markdown(
             '<div class="section-note">Las etiquetas estan expresadas en lenguaje de usuario, no como nombres tecnicos de columnas.</div>',
@@ -1189,7 +1444,7 @@ def main() -> None:
         )
         render_gap_chart(gap_df)
 
-    with tabs[2]:
+    if section == "Mapa interactivo":
         col_map, col_rank = st.columns([1.12, 0.88])
         with col_map:
             st.subheader("Mapa provincial de brechas")
@@ -1198,6 +1453,16 @@ def main() -> None:
                 unsafe_allow_html=True,
             )
             render_map(map_df, filters["map_theme"])
+            st.markdown(
+                """
+                <div class="panel">
+                <b>Como leer el mapa:</b> cada punto resume una provincia y su color indica
+                el nivel de brecha en solicitud de credito. Al pasar el cursor puedes ver
+                provincia, porcentaje, nivel de brecha y observaciones usadas.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
         with col_rank:
             st.subheader("Provincias extremas")
             st.markdown(
@@ -1206,7 +1471,7 @@ def main() -> None:
             )
             render_province_ranking(map_df)
 
-    with tabs[3]:
+    if section == "Escalabilidad y metodo":
         render_methodology(source_label)
 
 
